@@ -34,7 +34,7 @@
 #include <gbm.h>
 
 #include "gralloc_gbm_priv.h"
-#include <android/gralloc_handle.h>
+#include "gbm_gralloc_handle.h"
 
 #include <unordered_map>
 
@@ -58,6 +58,33 @@ static struct bo_data_t *gbm_bo_data(struct gbm_bo *bo) {
 	return (struct bo_data_t *)gbm_bo_get_user_data(bo);
 }
 
+#define ALIGN(A, B) (((A) + (B)-1) & ~((B)-1))
+
+static native_handle_t *cros_gralloc_handle_create(int32_t width,
+                                          int32_t height,
+                                          int32_t hal_format,
+                                          int32_t usage) {
+	size_t num_fds = CROS_GRALLOC_HANDLE_NUM_FDS;
+	size_t num_bytes = ALIGN(sizeof(struct cros_gralloc_handle), sizeof(int));;
+	size_t num_ints = ((num_bytes - sizeof(native_handle_t)) / sizeof(int)) - num_fds;
+
+	struct cros_gralloc_handle *handle;
+
+	native_handle_t *nhandle = native_handle_create(num_fds, num_ints);
+
+	if (!nhandle)
+		return NULL;
+
+	handle = cros_gralloc_handle(nhandle);
+	handle->magic = CROS_GRALLOC_HANDLE_MAGIC;
+	handle->width = width;
+	handle->height = height;
+	handle->format = hal_format;
+	handle->usage = usage;
+	handle->fds[0] = -1;
+
+	return nhandle;
+}
 
 static uint32_t get_gbm_format(int format)
 {
@@ -154,11 +181,11 @@ static struct gbm_bo *gbm_import(struct gbm_device *gbm,
 		buffer_handle_t _handle)
 {
 	struct gbm_bo *bo;
-	struct gralloc_handle_t *handle = gralloc_handle(_handle);
+	struct cros_gralloc_handle *handle = cros_gralloc_handle(_handle);
 	struct gbm_import_fd_data data;
 
 	int format = get_gbm_format(handle->format);
-	if (handle->prime_fd < 0)
+	if (handle->fds[0] < 0)
 		return NULL;
 
 	memset(&data, 0, sizeof(data));
@@ -171,8 +198,8 @@ static struct gbm_bo *gbm_import(struct gbm_device *gbm,
 		data.height += handle->height / 2;
 	}
 
-	data.fd = handle->prime_fd;
-	data.stride = handle->stride;
+	data.fd = handle->fds[0];
+	data.stride = handle->pixel_stride;
 	bo = gbm_bo_import(gbm, GBM_BO_IMPORT_FD, &data, 0);
 
 	return bo;
@@ -182,7 +209,7 @@ static struct gbm_bo *gbm_alloc(struct gbm_device *gbm,
 		buffer_handle_t _handle)
 {
 	struct gbm_bo *bo;
-	struct gralloc_handle_t *handle = gralloc_handle(_handle);
+	struct cros_gralloc_handle *handle = cros_gralloc_handle(_handle);
 	int format = get_gbm_format(handle->format);
 	int usage = get_pipe_bind(handle->usage);
 	int width, height;
@@ -214,8 +241,8 @@ static struct gbm_bo *gbm_alloc(struct gbm_device *gbm,
 		return NULL;
 	}
 
-	handle->prime_fd = gbm_bo_get_fd(bo);
-	handle->stride = gbm_bo_get_stride(bo);
+	handle->fds[0] = gbm_bo_get_fd(bo);
+	handle->pixel_stride = gbm_bo_get_stride(bo);
 
 	return bo;
 }
@@ -244,7 +271,7 @@ static int gbm_map(buffer_handle_t handle, int x, int y, int w, int h,
 {
 	int err = 0;
 	int flags = GBM_BO_TRANSFER_READ;
-	struct gralloc_gbm_handle_t *gbm_handle = gralloc_handle(handle);
+	struct cros_gralloc_handle *gbm_handle = cros_gralloc_handle(handle);
 	struct gbm_bo *bo = gralloc_gbm_bo_from_handle(handle);
 	struct bo_data_t *bo_data = gbm_bo_data(bo);
 	uint32_t stride;
@@ -342,6 +369,7 @@ int gralloc_gbm_handle_unregister(buffer_handle_t handle)
 	return 0;
 }
 
+
 /*
  * Create a bo.
  */
@@ -351,7 +379,7 @@ buffer_handle_t gralloc_gbm_bo_create(struct gbm_device *gbm,
 	struct gbm_bo *bo;
 	native_handle_t *handle;
 
-	handle = gralloc_handle_create(width, height, format, usage);
+	handle = cros_gralloc_handle_create(width, height, format, usage);
 	if (!handle)
 		return NULL;
 
@@ -364,7 +392,7 @@ buffer_handle_t gralloc_gbm_bo_create(struct gbm_device *gbm,
 	gbm_bo_handle_map.emplace(handle, bo);
 
 	/* in pixels */
-	*stride = gralloc_handle(handle)->stride / gralloc_gbm_get_bpp(format);
+	*stride = cros_gralloc_handle(handle)->pixel_stride / gralloc_gbm_get_bpp(format);
 
 	return handle;
 }
@@ -376,7 +404,7 @@ int gralloc_gbm_bo_lock(buffer_handle_t handle,
 		int usage, int x, int y, int w, int h,
 		void **addr)
 {
-	struct gralloc_handle_t *gbm_handle = gralloc_handle(handle);
+	struct cros_gralloc_handle *gbm_handle = cros_gralloc_handle(handle);
 	struct gbm_bo *bo = gralloc_gbm_bo_from_handle(handle);
 	struct bo_data_t *bo_data;
 
@@ -470,7 +498,7 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 		int usage, int x, int y, int w, int h,
 		struct android_ycbcr *ycbcr)
 {
-	struct gralloc_handle_t *hnd = gralloc_handle(handle);
+	struct cros_gralloc_handle *hnd = cros_gralloc_handle(handle);
 	int ystride, cstride;
 	void *addr = 0;
 	int err;

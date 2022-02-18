@@ -65,7 +65,7 @@ static unsigned int drm_format_from_hal(int hal_format)
 /*
  * Add a fb object for a bo.
  */
-int hwc_context::bo_add_fb(struct gralloc_handle_t *bo)
+int hwc_context::bo_add_fb(struct cros_gralloc_handle *bo)
 {
 	if (fb_id(bo))
 		return 0;
@@ -76,13 +76,13 @@ int hwc_context::bo_add_fb(struct gralloc_handle_t *bo)
 	uint64_t modifiers[4] = { 0, 0, 0, 0 };
 
 	uint32_t handle;
-	int ret = drmPrimeFDToHandle(kms_fd, bo->prime_fd, &handle);
+	int ret = drmPrimeFDToHandle(kms_fd, bo->fds[0], &handle);
 	if (ret != 0) {
 		ALOGE("bo_add_fb() error drmPrimeFDToHandle()");
 		return ret;
 	}
 
-	pitches[0] = bo->stride;
+	pitches[0] = bo->pixel_stride;
 	handles[0] = handle;
 	modifiers[0] = DRM_FORMAT_MOD_LINEAR;
 
@@ -149,7 +149,7 @@ static void page_flip_handler2(int /*fd*/, unsigned int /*sequence*/,
 /*
  * Schedule a page flip.
  */
-int hwc_context::page_flip(struct gralloc_handle_t *bo)
+int hwc_context::page_flip(struct cros_gralloc_handle *bo)
 {
 	int ret;
 
@@ -184,7 +184,7 @@ int hwc_context::page_flip(struct gralloc_handle_t *bo)
 	return ret;
 }
 
-int hwc_context::page_flip2(struct gralloc_handle_t *bo)
+int hwc_context::page_flip2(struct cros_gralloc_handle *bo)
 {
 	int ret;
 
@@ -321,7 +321,7 @@ void hwc_context::wait_for_post2(int flip)
 /*
  * Post a bo.  This is not thread-safe.
  */
-int hwc_context::bo_post(struct gralloc_handle_t *bo)
+int hwc_context::bo_post(struct cros_gralloc_handle *bo)
 {
 	int ret;
 
@@ -362,7 +362,7 @@ int hwc_context::bo_post(struct gralloc_handle_t *bo)
 	return ret;
 }
 
-int hwc_context::bo_post2(struct gralloc_handle_t *bo)
+int hwc_context::bo_post2(struct cros_gralloc_handle *bo)
 {
 	int ret;
 
@@ -859,13 +859,13 @@ hwc_context::hwc_context() {
 
 int hwc_context::hwc_post(hwc2_display_t display_id, buffer_handle_t handle)
 {
-	struct gralloc_handle_t *bo = (struct gralloc_handle_t *)gralloc_check_handle(handle);
+	struct cros_gralloc_handle *bo = cros_gralloc_check_handle(handle);
 
 	if (!bo)
 		return -EINVAL;
 
 	ALOGV("hwc_post() prime_fd %d, fb_id %d",
-			bo->prime_fd, fb_id(bo));
+			bo->fds[0], fb_id(bo));
 
     if (display_id == 0) {
         return bo_post(bo);

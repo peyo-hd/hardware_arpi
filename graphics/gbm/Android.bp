@@ -13,6 +13,7 @@ cc_library_static {
     ],
     static_libs: [
         "libgbm_mesa",
+        "libminigbm_cros_gralloc",
     ],
     header_libs: [
         "libhardware_headers",
