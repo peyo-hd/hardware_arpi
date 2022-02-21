@@ -36,6 +36,8 @@
 #include "gralloc_gbm_priv.h"
 #include "gbm_gralloc_handle.h"
 
+#define GRALLOC_ALIGN(value, base) (((value) + ((base)-1)) & ~((base)-1))
+
 #include <unordered_map>
 
 static std::unordered_map<buffer_handle_t, struct gbm_bo *> gbm_bo_handle_map;
@@ -212,7 +214,7 @@ static struct gbm_bo *gbm_alloc(struct gbm_device *gbm,
 	struct cros_gralloc_handle *handle = cros_gralloc_handle(_handle);
 	int format = get_gbm_format(handle->format);
 	int usage = get_pipe_bind(handle->usage);
-	int width, height;
+	uint32_t width, height;
 
 	width = handle->width;
 	height = handle->height;
@@ -235,9 +237,21 @@ static struct gbm_bo *gbm_alloc(struct gbm_device *gbm,
 	if (handle->format == HAL_PIXEL_FORMAT_RGBA_8888)
 		ALOGV("create BO, size=%dx%d, fmt=%d, usage=%x",
 	      	handle->width, handle->height, handle->format, usage);
-	else 
+	else  {
 		ALOGD("create BO, size=%dx%d, fmt=%d, usage=%x",
 	      	handle->width, handle->height, handle->format, usage);
+		if (handle->format == HAL_PIXEL_FORMAT_YCbCr_420_888
+				|| handle->format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED) {
+			handle->num_planes = 2;
+			handle->fds[1] = -1;
+			handle->strides[0] = GRALLOC_ALIGN(width, 16);
+			handle->offsets[0] = 0;
+			handle->sizes[0] = handle->strides[0] * height;
+			handle->strides[1] = handle->strides[0];
+			handle->offsets[1] = handle->sizes[0];
+			handle->sizes[1] = handle->strides[1] * height;
+	    }
+	}
 
 	bo = gbm_bo_create(gbm, width, height, format, usage);
 	if (!bo) {
@@ -501,8 +515,6 @@ int gralloc_gbm_bo_unlock(buffer_handle_t handle)
 	return 0;
 }
 
-#define GRALLOC_ALIGN(value, base) (((value) + ((base)-1)) & ~((base)-1))
-
 int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 		int usage, int x, int y, int w, int h,
 		struct android_ycbcr *ycbcr)
@@ -522,6 +534,7 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 
 	switch (hnd->format) {
 	case HAL_PIXEL_FORMAT_YCbCr_420_888:
+	case HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED:
 		ystride = cstride = GRALLOC_ALIGN(hnd->width, 16);
 		ycbcr->y = addr;
 		ycbcr->cb = (unsigned char *)addr + ystride * hnd->height;
