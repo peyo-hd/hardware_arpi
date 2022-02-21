@@ -232,8 +232,13 @@ static struct gbm_bo *gbm_alloc(struct gbm_device *gbm,
 		height += handle->height / 2;
 	}
 
-	ALOGV("create BO, size=%dx%d, fmt=%d, usage=%x",
-	      handle->width, handle->height, handle->format, usage);
+	if (handle->format == HAL_PIXEL_FORMAT_RGBA_8888)
+		ALOGV("create BO, size=%dx%d, fmt=%d, usage=%x",
+	      	handle->width, handle->height, handle->format, usage);
+	else 
+		ALOGD("create BO, size=%dx%d, fmt=%d, usage=%x",
+	      	handle->width, handle->height, handle->format, usage);
+
 	bo = gbm_bo_create(gbm, width, height, format, usage);
 	if (!bo) {
 		ALOGE("failed to create BO, size=%dx%d, fmt=%d, usage=%x",
@@ -290,7 +295,11 @@ static int gbm_map(buffer_handle_t handle, int x, int y, int w, int h,
 		flags |= GBM_BO_TRANSFER_WRITE;
 
 	*addr = gbm_bo_map(bo, 0, 0, x + w, y + h, flags, &stride, &bo_data->map_data);
-	ALOGV("mapped bo %p (%d, %d)-(%d, %d) at %p", bo, x, y, w, h, *addr);
+	if (gbm_handle->format == HAL_PIXEL_FORMAT_RGBA_8888)
+		ALOGV("mapped bo %p (%d, %d)-(%d, %d) at %p", bo, x, y, w, h, *addr);
+	else 
+		ALOGD("mapped(%d) bo %p (%d, %d)-(%d, %d) at %p", gbm_handle->format, bo, x, y, w, h, *addr);
+
 	if (*addr == NULL)
 		return -ENOMEM;
 
@@ -503,7 +512,7 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 	void *addr = 0;
 	int err;
 
-	ALOGV("handle %p, hnd %p, usage 0x%x", handle, hnd, usage);
+	ALOGD("lock_ycbcr(%d) handle %p, hnd %p, usage 0x%x",hnd->format, handle, hnd, usage);
 
 	err = gralloc_gbm_bo_lock(handle, usage, x, y, w, h, &addr);
 	if (err)
