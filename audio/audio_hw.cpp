@@ -49,6 +49,10 @@
 #define STUB_OUTPUT_BUFFER_MILLISECONDS  10
 #define STUB_OUTPUT_DEFAULT_CHANNEL_MASK AUDIO_CHANNEL_OUT_STEREO
 
+#include "GenieAudioClient.h"
+
+using namespace android;
+
 struct pcm_config pcm_config_out = {
     .channels = 2,
     .rate = STUB_DEFAULT_SAMPLE_RATE,
@@ -79,11 +83,15 @@ struct stub_stream_out {
 
 struct stub_stream_in {
     struct audio_stream_in stream;
-    int64_t last_read_time_us;
     uint32_t sample_rate;
     audio_channel_mask_t channel_mask;
     audio_format_t format;
     size_t frame_count;
+
+    pthread_mutex_t lock;
+    bool standby;
+    struct stub_audio_device *dev;
+    GenieAudioClient *pcm_client;
 };
 
 static int check_output_config(struct audio_config *audio_config) {
@@ -96,6 +104,18 @@ static int check_output_config(struct audio_config *audio_config) {
         return 0;
     } else {   
         ALOGD("check_output_config(sample_rate=%d, format=%d, channel_mask=%d)",
+                sample_rate, format, channel_mask);
+        return -EINVAL;
+    }
+}
+
+static int check_input_parameters(uint32_t sample_rate, audio_format_t format,
+                                  audio_channel_mask_t channel_mask) {
+    if ((sample_rate == STUB_DEFAULT_SAMPLE_RATE) && (format == STUB_DEFAULT_AUDIO_FORMAT) &&
+            (channel_mask == STUB_INPUT_DEFAULT_CHANNEL_MASK)) {
+        return 0;
+    } else {
+        ALOGD("check_input_parameters(sample_rate=%d, format=%d, channel_mask=%d)",
                 sample_rate, format, channel_mask);
         return -EINVAL;
     }
@@ -352,7 +372,15 @@ static int in_set_format(struct audio_stream *stream, audio_format_t format)
 static int in_standby(struct audio_stream *stream)
 {
     struct stub_stream_in *in = (struct stub_stream_in *)stream;
-    in->last_read_time_us = 0;
+    ALOGV("in_standby");
+    pthread_mutex_lock(&in->dev->lock);
+    pthread_mutex_lock(&in->lock);
+    if (!in->standby) {
+        in->pcm_client->stop();
+        in->standby = true;
+    }
+    pthread_mutex_unlock(&in->lock);
+    pthread_mutex_unlock(&in->dev->lock);
     return 0;
 }
 
@@ -380,34 +408,28 @@ static int in_set_gain(struct audio_stream_in *stream, float gain)
 static ssize_t in_read(struct audio_stream_in *stream, void* buffer,
                        size_t bytes)
 {
+    struct stub_stream_in *in = (struct stub_stream_in *)stream;
+    struct stub_audio_device *adev = in->dev;
+
     ALOGV("in_read: bytes %zu", bytes);
 
-    /* XXX: fake timing for audio input */
-    struct stub_stream_in *in = (struct stub_stream_in *)stream;
-    struct timespec t = { .tv_sec = 0, .tv_nsec = 0 };
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    const int64_t now = (t.tv_sec * 1000000000LL + t.tv_nsec) / 1000;
-
-    // we do a full sleep when exiting standby.
-    const bool standby = in->last_read_time_us == 0;
-    const int64_t elapsed_time_since_last_read = standby ?
-            0 : now - in->last_read_time_us;
-    int64_t sleep_time = bytes * 1000000LL / audio_stream_in_frame_size(stream) /
-            in_get_sample_rate(&stream->common) - elapsed_time_since_last_read;
-    if (sleep_time > 0) {
-        usleep(sleep_time);
-    } else {
-        sleep_time = 0;
+    pthread_mutex_lock(&in->lock);
+    if (in->standby) {
+        pthread_mutex_lock(&adev->lock);
+        ALOGV("pcm_client start");
+        in->pcm_client->start();
+        in->standby = false;
+        pthread_mutex_unlock(&adev->lock);
     }
-    in->last_read_time_us = now + sleep_time;
-    // last_read_time_us is an approximation of when the (simulated) alsa
-    // buffer is drained by the read, and is empty.
-    //
-    // On the subsequent in_read(), we measure the elapsed time spent in
-    // the recording thread. This is subtracted from the sleep estimate based on frames,
-    // thereby accounting for fill in the alsa buffer during the interim.
-    memset(buffer, 0, bytes);
-    return bytes;
+
+    ssize_t readSize = in->pcm_client->read((int8_t *)buffer, bytes);
+    if (readSize <= 0) {
+        ALOGE("pcm_client->read(%ld) error %ld", bytes, readSize);
+        readSize = 0;
+    }
+
+    pthread_mutex_unlock(&in->lock);
+    return readSize;
 }
 
 static uint32_t in_get_input_frames_lost(struct audio_stream_in *stream)
@@ -600,10 +622,22 @@ static int adev_open_input_stream(struct audio_hw_device *dev,
 {
     ALOGV("adev_open_input_stream...");
 
+    int ret = check_input_parameters(config->sample_rate, config->format,
+           config->channel_mask);
+    if (ret != 0) return ret;
+
     *stream_in = NULL;
     struct stub_stream_in *in = (struct stub_stream_in *)calloc(1, sizeof(struct stub_stream_in));
     if (!in)
         return -ENOMEM;
+
+    in->pcm_client = new GenieAudioClient(AUDIO_SOURCE_UNPROCESSED,
+            config->sample_rate, config->channel_mask, config->format,
+            adev_get_input_buffer_size(NULL, config));
+    if (!in->pcm_client) {
+        free(in);
+        return -ENOMEM;
+    }
 
     in->stream.common.get_sample_rate = in_get_sample_rate;
     in->stream.common.set_sample_rate = in_set_sample_rate;
@@ -632,6 +666,10 @@ static int adev_open_input_stream(struct audio_hw_device *dev,
     in->frame_count = samples_per_milliseconds(
                           STUB_INPUT_BUFFER_MILLISECONDS, in->sample_rate, 1);
 
+
+    in->dev = (struct stub_audio_device *)dev;
+    in->standby = true;
+
     ALOGV("adev_open_input_stream: sample_rate: %u, channels: %x, format: %d,"
           "frames: %zu", in->sample_rate, in->channel_mask, in->format,
           in->frame_count);
@@ -643,7 +681,11 @@ static void adev_close_input_stream(struct audio_hw_device *dev,
                                    struct audio_stream_in *in)
 {
     ALOGV("adev_close_input_stream...");
-    return;
+    in_standby(&in->common);
+
+    struct stub_stream_in *sin = (struct stub_stream_in *)in;
+    delete sin->pcm_client;
+    free(in);
 }
 
 static int adev_dump(const audio_hw_device_t *device, int fd)
@@ -695,7 +737,7 @@ static int adev_open(const hw_module_t* module, const char* name,
     if (strcmp(name, AUDIO_HARDWARE_INTERFACE) != 0)
         return -EINVAL;
 
-    adev = calloc(1, sizeof(struct stub_audio_device));
+    adev = (struct stub_audio_device *)calloc(1, sizeof(struct stub_audio_device));
     if (!adev)
         return -ENOMEM;
 
