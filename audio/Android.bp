@@ -4,12 +4,12 @@ cc_library_shared {
     proprietary: true,
     srcs: ["audio_hw.c"],
     include_dirs: [
-        "external/tinyalsa/include",
+        "external/tinyalsa_new/include",
     ],
     header_libs: ["libhardware_headers"],
     shared_libs: [
         "liblog",
-        "libtinyalsa",
+        "libtinyalsav2",
     ],
     cflags: ["-Wall", "-Werror", "-Wno-unused-parameter"],
 }
