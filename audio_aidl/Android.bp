@@ -1,0 +1,39 @@
+cc_binary {
+    name: "android.hardware.audio.service.rpi4",
+    relative_install_path: "hw",
+    init_rc: ["android.hardware.audio.service.rpi4.rc"],
+    vintf_fragments: ["android.hardware.audio.service.rpi4.xml"],
+    defaults: [
+        "aidlaudioservice_defaults",
+        "latest_android_media_audio_common_types_ndk_shared",
+        "latest_android_hardware_audio_core_sounddose_ndk_shared",
+        "latest_android_hardware_audio_core_ndk_shared",
+    ],
+    static_libs: [
+        "libaudioserviceexampleimpl",
+    ],
+    shared_libs: [
+        "android.hardware.bluetooth.audio-V3-ndk",    
+        "libaudio_aidl_conversion_common_ndk",
+        "libbluetooth_audio_session_aidl",	
+        "libmedia_helper",
+        "libstagefright_foundation",
+    ],
+    srcs: [
+        "ArpiConfiguration.cpp",
+        "ModuleArpi.cpp",
+        "StreamArpi.cpp",
+        "main.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wthread-safety",
+        "-DBACKEND_NDK",
+    ],
+    include_dirs: [
+        "hardware/interfaces/audio/aidl/default",
+    ],
+    
+}
