@@ -177,8 +177,8 @@ int32_t Hwc2Device::presentDisplay(hwc2_display_t displayId, int32_t* outRetireF
         return HWC2_ERROR_NOT_VALIDATED;
     }
     ALOGV("presentDisplay(%p)", mBuffer);
-    mHwcContext->hwc_post(displayId, mBuffer);
     *outRetireFence = -1;
+    mHwcContext->hwc_post(displayId, mBuffer, outRetireFence);
     return HWC2_ERROR_NONE;
 }
 

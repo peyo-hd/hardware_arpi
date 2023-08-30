@@ -34,7 +34,7 @@ Composer::Composer() {
 
 Return<void> Composer::getCapabilities(getCapabilities_cb hidl_cb) {
     std::vector<Capability> caps;
-    caps.push_back(Capability::PRESENT_FENCE_IS_NOT_RELIABLE);
+    //caps.push_back(Capability::PRESENT_FENCE_IS_NOT_RELIABLE);
 
     hidl_vec<Capability> caps_reply;
     caps_reply.setToExternal(caps.data(), caps.size());
