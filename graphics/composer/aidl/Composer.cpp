@@ -57,7 +57,7 @@ binder_status_t Composer::dump(int fd, const char** /*args*/, uint32_t /*numArgs
 
 ndk::ScopedAStatus Composer::getCapabilities(std::vector<Capability>* caps) {
     DEBUG_FUNC();
-    caps->push_back(Capability::PRESENT_FENCE_IS_NOT_RELIABLE);
+    //caps->push_back(Capability::PRESENT_FENCE_IS_NOT_RELIABLE);
     return ndk::ScopedAStatus::ok();
 }
 
