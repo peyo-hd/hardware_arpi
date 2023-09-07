@@ -1,0 +1,6 @@
+service vendor.graphics-allocator-rpi4 /vendor/bin/hw/android.hardware.graphics.allocator-service.rpi4
+    class hal animation
+    user system
+    group graphics drmrpc
+    capabilities SYS_NICE
+
