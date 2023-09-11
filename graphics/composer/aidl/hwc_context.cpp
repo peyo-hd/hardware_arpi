@@ -1,7 +1,7 @@
 /*
- * Copyright (C) 2010-2011 Chia-I Wu <olvaffe@gmail.com>
+ * Copyright (C) 2010-2011 Chia-I Wu
  * Copyright (C) 2010-2011 LunarG Inc.
- * Copyright (C) 2020-2022 Android-RPi Project
+ * Copyright (C) 2020-2023 Android-RPi Project
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
  * copy of this software and associated documentation files (the "Software"),
@@ -22,7 +22,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
-#define LOG_TAG "composer@2.1-hwc_context"
+#define LOG_TAG "composer-hwc_context"
 //#define LOG_NDEBUG 0
 #include <cutils/properties.h>
 #include <utils/Log.h>
@@ -41,14 +41,11 @@
 
 #include "hwc_context.h"
 
-namespace android {
+namespace aidl::android::hardware::graphics::composer3::impl {
 
-/*
- * Add a fb object for a bo.
- */
-int hwc_context::bo_add_fb(const private_handle_t *bo)
+int hwc_context::add_fb(const private_handle_t *hnd)
 {
-	if (bo->fb_id)
+	if (hnd->fb_id)
 		return 0;
 
 	uint32_t pitches[4] = { 0, 0, 0, 0 };
@@ -61,9 +58,9 @@ int hwc_context::bo_add_fb(const private_handle_t *bo)
         uint32_t drm_format = primary_output.drm_format;
 
 	uint32_t handle;
-	int ret = drmPrimeFDToHandle(kms_fd, bo->prime_fd, &handle);
+	int ret = drmPrimeFDToHandle(kms_fd, hnd->prime_fd, &handle);
 	if (ret != 0) {
-		ALOGE("bo_add_fb() error drmPrimeFDToHandle()");
+		ALOGE("add_fb() error drmPrimeFDToHandle()");
 		return ret;
 	}
 
@@ -71,370 +68,131 @@ int hwc_context::bo_add_fb(const private_handle_t *bo)
 	handles[0] = handle;
 	modifiers[0] = DRM_FORMAT_MOD_LINEAR;
 
-	ALOGV("bo_add_fb() width:%d height:%d format:%x handle:%d pitch:%d",
-			width, height,
-					drm_format, handle, pitches[0]);
+	ALOGV("add_fb() width:%d height:%d format:%x handle:%d pitch:%d",
+			width, height, drm_format, handle, pitches[0]);
 	return drmModeAddFB2WithModifiers(kms_fd,
 		width, height,
 		drm_format, handles, pitches, offsets, modifiers,
-                (uint32_t *)&bo->fb_id, DRM_MODE_FB_MODIFIERS);
+                (uint32_t *)&hnd->fb_id, DRM_MODE_FB_MODIFIERS);
 }
 
-/*
- * Program CRTC.
- */
-int hwc_context::set_crtc(struct kms_output *output, uint32_t fb_id)
-{
-	int ret;
 
-	ret = drmModeSetCrtc(kms_fd, output->crtc_id, fb_id,
-			0, 0, &output->connector_id, 1, &output->mode);
-	if (ret) {
-		ALOGE("failed to set crtc (%s) (crtc_id %d, fb_id %d, conn %d, mode %dx%d)",
-			strerror(errno), output->crtc_id, fb_id, output->connector_id,
-			output->mode.hdisplay, output->mode.vdisplay);
-		return ret;
-	}
+static int64_t get_property_value(int fd, drmModeObjectPropertiesPtr props,
+				  const char *name) {
+	drmModePropertyPtr prop;
+	uint64_t value;
 
-	return ret;
-}
-
-/*
- * Callback for a page flip event.
- */
-static void page_flip_handler(int /*fd*/, unsigned int /*sequence*/,
-			      unsigned int /*tv_sec*/, unsigned int /*tv_usec*/,
-		void *user_data)
-{
-	class hwc_context *ctx = (class hwc_context *) user_data;
-
-	/* ack the last scheduled flip */
-	ctx->current_front = ctx->next_front;
-	ctx->next_front = NULL;
-}
-
-static void page_flip_handler2(int /*fd*/, unsigned int /*sequence*/,
-			      unsigned int /*tv_sec*/, unsigned int /*tv_usec*/,
-		void *user_data)
-{
-	class hwc_context *ctx = (class hwc_context *) user_data;
-
-	/* ack the last scheduled flip */
-	ctx->current_front2 = ctx->next_front2;
-	ctx->next_front2 = NULL;
-}
-
-/*
- * Schedule a page flip.
- */
-int hwc_context::page_flip(const private_handle_t *bo)
-{
-	int ret;
-
-	/* there is another flip pending */
-	while (next_front) {
-		waiting_flip = 1;
-		drmHandleEvent(kms_fd, &evctx);
-		waiting_flip = 0;
-		if (next_front) {
-			/* record an error and break */
-			ALOGE("drmHandleEvent returned without flipping");
-			current_front = next_front;
-			next_front = NULL;
+	bool found = false;
+	for (int j = 0; j < props->count_props && !found; j++) {
+		prop = drmModeGetProperty(fd, props->props[j]);
+		if (!strcmp(prop->name, name)) {
+			value = props->prop_values[j];
+			found = true;
 		}
+		drmModeFreeProperty(prop);
 	}
 
-	if (!bo)
-		return 0;
-
-	ret = drmModePageFlip(kms_fd, primary_output.crtc_id, bo->fb_id,
-			DRM_MODE_PAGE_FLIP_EVENT, (void *) this);
-	if (ret) {
-		ALOGE("failed to perform page flip for primary (%s) (crtc %d fb %d))",
-			strerror(errno), primary_output.crtc_id, bo->fb_id);
-		/* try to set mode for next frame */
-		if (errno != EBUSY)
-			first_post = 1;
-	}
-	else
-		next_front = bo;
-
-	return ret;
+	if (!found)
+		return -1;
+	return value;
 }
 
-int hwc_context::page_flip2(const private_handle_t *bo)
-{
-	int ret;
+static uint32_t get_property_id(int fd, drmModeObjectPropertiesPtr props,
+				   const char *name) {
+	drmModePropertyPtr prop;
+	uint32_t prop_id = 0;
 
-	/* there is another flip pending */
-	while (next_front2) {
-		waiting_flip2 = 1;
-		drmHandleEvent(kms_fd, &evctx2);
-		waiting_flip2 = 0;
-		if (next_front2) {
-			/* record an error and break */
-			ALOGE("drmHandleEvent returned without flipping");
-			current_front2 = next_front2;
-			next_front2 = NULL;
+	bool found = false;
+	for (int j = 0; j < props->count_props && !found; j++) {
+		prop = drmModeGetProperty(fd, props->props[j]);
+		if (!strcmp(prop->name, name)) {
+		    prop_id = prop->prop_id;
+			found = true;
 		}
+		drmModeFreeProperty(prop);
 	}
-
-	if (!bo)
-		return 0;
-
-	ret = drmModePageFlip(kms_fd, secondary_output.crtc_id, bo->fb_id,
-			DRM_MODE_PAGE_FLIP_EVENT, (void *) this);
-	if (ret) {
-		ALOGE("failed to perform page flip for primary (%s) (crtc %d fb %d))",
-			strerror(errno), secondary_output.crtc_id, bo->fb_id);
-		/* try to set mode for next frame */
-		if (errno != EBUSY)
-			first_post2 = 1;
-	}
-	else
-		next_front2 = bo;
-
-	return ret;
+	return prop_id;
 }
 
-/*
- * Wait for the next post.
- */
-void hwc_context::wait_for_post(int flip)
-{
-	unsigned int current, target;
-	drmVBlank vbl;
-	int ret;
 
-	flip = !!flip;
+int hwc_context::atomic_commit(hwc2_display_t display_id, struct kms_output *output,
+			       const private_handle_t *hnd, int32_t *out_fence) {
+    if (!hnd)
+        return 0;
 
-	memset(&vbl, 0, sizeof(vbl));
-	int type = DRM_VBLANK_RELATIVE;
-	vbl.request.type = (drmVBlankSeqType) type;
-	vbl.request.sequence = 0;
+    int ret = 0;
+    drmModeAtomicReq *req = drmModeAtomicAlloc();
+    drmModeAtomicAddProperty(req, output->crtc_id, output->prop_out_fence, uint64_t(out_fence));
+    drmModeAtomicAddProperty(req, output->plane_id, output->prop_fb_id, hnd->fb_id);
+    drmModeAtomicAddProperty(req, output->plane_id, output->prop_crtc_id, output->crtc_id);
 
-	/* get the current vblank */
-	ret = drmWaitVBlank(kms_fd, &vbl);
-	if (ret) {
-		ALOGW("failed to get vblank");
-		return;
-	}
-
-	current = vbl.reply.sequence;
-	if (first_post)
-		target = current;
-	else
-		target = last_swap + swap_interval - flip;
-
-	/* wait for vblank */
-	if (current < target || !flip) {
-		memset(&vbl, 0, sizeof(vbl));
-		int type = DRM_VBLANK_ABSOLUTE;
-		if (!flip) {
-			type |= DRM_VBLANK_NEXTONMISS;
-			if (target < current)
-				target = current;
-		}
-                vbl.request.type = (drmVBlankSeqType) type;
-		vbl.request.sequence = target;
-
-		ret = drmWaitVBlank(kms_fd, &vbl);
-		if (ret) {
-			ALOGW("failed to wait vblank");
-			return;
-		}
-	}
-
-	last_swap = vbl.reply.sequence + flip;
+    uint32_t flags = DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_NONBLOCK;
+    ret = drmModeAtomicCommit(kms_fd, req, flags, (void *)this);
+    if (ret < 0)  {
+        ALOGE("failed to perform page flip for primary (%s) (crtc %d fb %d))",
+            strerror(errno), output->crtc_id, hnd->fb_id);
+        /* try to set mode for next frame */
+        if (errno != EBUSY) {
+           if (display_id == 0) first_post = 1;
+           else if (display_id == 1) first_post2 = 1;
+        }
+    }
+    drmModeAtomicFree(req);
+    return ret < 0 ? ret : 0; 
 }
 
-void hwc_context::wait_for_post2(int flip)
+int hwc_context::hwc_post(hwc2_display_t display_id, buffer_handle_t buffer, int32_t *out_fence)
 {
-	unsigned int current, target;
-	drmVBlank vbl;
-	int ret;
+    if (private_handle_t::validate(buffer) < 0)
+       return -EINVAL;
 
-	flip = !!flip;
+    private_handle_t const* hnd = reinterpret_cast<private_handle_t const*>(buffer);
 
-	memset(&vbl, 0, sizeof(vbl));
-	int type = DRM_VBLANK_RELATIVE;
-	vbl.request.type = (drmVBlankSeqType) type;
-	vbl.request.sequence = 0;
-
-	/* get the current vblank */
-	ret = drmWaitVBlank(kms_fd, &vbl);
-	if (ret) {
-		ALOGW("failed to get vblank");
-		return;
-	}
-
-	current = vbl.reply.sequence;
-	if (first_post2)
-		target = current;
-	else
-		target = last_swap2 + swap_interval - flip;
-
-	/* wait for vblank */
-	if (current < target || !flip) {
-		memset(&vbl, 0, sizeof(vbl));
-		int type = DRM_VBLANK_ABSOLUTE;
-		if (!flip) {
-			type |= DRM_VBLANK_NEXTONMISS;
-			if (target < current)
-				target = current;
-		}
-                vbl.request.type = (drmVBlankSeqType) type;
-		vbl.request.sequence = target;
-
-		ret = drmWaitVBlank(kms_fd, &vbl);
-		if (ret) {
-			ALOGW("failed to wait vblank");
-			return;
-		}
-	}
-
-	last_swap2 = vbl.reply.sequence + flip;
-}
-
-/*
- * Post a bo.  This is not thread-safe.
- */
-int hwc_context::bo_post(const private_handle_t *bo)
-{
-	int ret;
-
-	if (!bo->fb_id) {
-		int err = bo_add_fb(bo);
+	if (!hnd->fb_id) {
+		int err = add_fb(hnd);
 		if (err) {
 			ALOGE("%s: could not create drm fb, (%s)",
 				__func__, strerror(-err));
-			ALOGE("unable to post bo %p without fb", bo);
+			ALOGE("unable to post %p without fb", hnd);
 			return err;
 		}
 	}
 
-	/* TODO spawn a thread to avoid waiting and race */
-
+    int ret;
+    struct kms_output *output;
+    if (display_id == 0) {
+	output = &primary_output;
 	if (first_post) {
-		ret = set_crtc(&primary_output, bo->fb_id);
-		if (!ret) {
-			first_post = 0;
-			current_front = bo;
-			if (next_front == bo)
-				next_front = NULL;
-		}
+		ret = drmModeSetCrtc(kms_fd, output->crtc_id, hnd->fb_id,
+			0, 0, &output->connector_id, 1, &output->mode);
+		if (!ret) first_post = 0;
+                *out_fence = -1;
 		return ret;
-	}
-
-	if (swap_interval > 1)
-		wait_for_post(1);
-	ret = page_flip(bo);
-	if (next_front) {
-		/*
-		 * wait if the driver says so or the current front
-		 * will be written by CPU
-		 */
-		page_flip(NULL);
-	}
-
-	return ret;
-}
-
-int hwc_context::bo_post2(const private_handle_t *bo)
-{
-	int ret;
-
-	if (!bo->fb_id) {
-		int err = bo_add_fb(bo);
-		if (err) {
-			ALOGE("%s: could not create drm fb, (%s)",
-				__func__, strerror(-err));
-			ALOGE("unable to post bo %p without fb", bo);
-			return err;
-		}
-	}
-
-	/* TODO spawn a thread to avoid waiting and race */
-
+        }
+    } else if (display_id == 1){
+	output = &secondary_output;
 	if (first_post2) {
-		ret = set_crtc(&secondary_output, bo->fb_id);
-		if (!ret) {
-			first_post2 = 0;
-			current_front2 = bo;
-			if (next_front2 == bo)
-				next_front2 = NULL;
-		}
+		ret = drmModeSetCrtc(kms_fd, output->crtc_id, hnd->fb_id,
+			0, 0, &output->connector_id, 1, &output->mode);
+		if (!ret) first_post2 = 0;
+                *out_fence = -1;
 		return ret;
-	}
+        }
+    } else {
+        return -EINVAL;
+    }
 
-	if (swap_interval > 1)
-		wait_for_post2(1);
-	ret = page_flip2(bo);
-	if (next_front2) {
-		/*
-		 * wait if the driver says so or the current front
-		 * will be written by CPU
-		 */
-		page_flip2(NULL);
-	}
+    ret = atomic_commit(display_id, output, hnd, out_fence);
+    ALOGV("hwc_post() fd %d, fb_id %d, out_fence %d",
+        hnd->prime_fd, hnd->fb_id, *out_fence);
 
-	return ret;
+    return ret;
 }
 
-static class hwc_context *ctx_singleton;
-
-static void on_signal(int /*sig*/)
-{
-	class hwc_context *ctx = ctx_singleton;
-
-	/* wait the pending flip */
-	if (ctx && ctx->next_front) {
-		/* there is race, but this function is hacky enough to ignore that */
-		if (ctx->waiting_flip)
-			usleep(100 * 1000); /* 100ms */
-		else
-			ctx->page_flip(NULL);
-	}
-
-	if (ctx && ctx->next_front2) {
-		/* there is race, but this function is hacky enough to ignore that */
-		if (ctx->waiting_flip2)
-			usleep(100 * 1000); /* 100ms */
-		else
-			ctx->page_flip2(NULL);
-	}
-
-	exit(-1);
+bool hwc_context::is_display2_active() {
+    return (secondary_output.active == 1);
 }
 
-void hwc_context::init_features()
-{
-	swap_interval = 1;
-
-	struct sigaction act;
-	memset(&evctx, 0, sizeof(evctx));
-	evctx.version = DRM_EVENT_CONTEXT_VERSION;
-	evctx.page_flip_handler = page_flip_handler;
-
-	memset(&evctx2, 0, sizeof(evctx2));
-	evctx2.version = DRM_EVENT_CONTEXT_VERSION;
-	evctx2.page_flip_handler = page_flip_handler2;
-
-	/*
-	 * XXX GPU tends to freeze if the program is terminiated with a
-	 * flip pending.  What is the right way to handle the
-	 * situation?
-	 */
-	sigemptyset(&act.sa_mask);
-	act.sa_handler = on_signal;
-	act.sa_flags = 0;
-	sigaction(SIGINT, &act, NULL);
-	sigaction(SIGTERM, &act, NULL);
-
-	ctx_singleton = this;
-
-	ALOGV("will use flip for fb posting");
-}
 
 #define MARGIN_PERCENT 1.8   /* % of active vertical image*/
 #define CELL_GRAN 8.0   /* assumed character cell granularity*/
@@ -628,7 +386,7 @@ int hwc_context::init_with_connector(struct kms_output *output,
 	drmModeEncoderPtr encoder;
 	drmModeModeInfoPtr mode;
 	static int used_crtcs = 0;
-	int i;
+	int i, j;
 
 	encoder = drmModeGetEncoder(kms_fd, connector->encoders[0]);
 	if (!encoder)
@@ -647,7 +405,39 @@ int hwc_context::init_with_connector(struct kms_output *output,
 	if (i == resources->count_crtcs)
 		return -EINVAL;
 
+	/* find primary plane id */
+	bool found_primary = false;
+	output->plane_id = 0;
+	for (j = 0; j < plane_resources->count_planes && !found_primary; j++) {
+		uint32_t plane_id = plane_resources->planes[j];
+		drmModePlanePtr plane = drmModeGetPlane(kms_fd, plane_resources->planes[j]);
+		if (!plane) {
+			ALOGW("drmModeGetPlane(%u) failed", plane_resources->planes[j]);
+			continue;
+		}
+		if (plane->possible_crtcs & (1 << i)) {
+			drmModeObjectPropertiesPtr props = drmModeObjectGetProperties(kms_fd,
+					plane_resources->planes[j], DRM_MODE_OBJECT_PLANE);
+			if (get_property_value(kms_fd, props, "type") == DRM_PLANE_TYPE_PRIMARY) {
+				found_primary = true;
+				output->plane_id = plane_id;
+				output->prop_fb_id = get_property_id(kms_fd, props, "FB_ID");
+				output->prop_crtc_id = get_property_id(kms_fd, props, "CRTC_ID");
+				ALOGI("found primary plane %u, fb %u, crtc %u", plane_id,
+				        output->prop_fb_id, output->prop_crtc_id);
+			}
+			drmModeFreeObjectProperties(props);
+		}
+		drmModeFreePlane(plane);
+	}
+
 	output->crtc_id = resources->crtcs[i];
+	drmModeObjectPropertiesPtr crtc_props = drmModeObjectGetProperties(kms_fd,
+			output->crtc_id, DRM_MODE_OBJECT_CRTC);
+	output->prop_out_fence = get_property_id(kms_fd, crtc_props, "OUT_FENCE_PTR");
+	ALOGI("prop_out_fence %u", output->prop_out_fence);
+	drmModeFreeObjectProperties(crtc_props);
+
 	output->connector_id = connector->connector_id;
 	output->pipe = i;
 
@@ -738,9 +528,27 @@ int hwc_context::init_kms()
 	drmModeConnectorPtr secondary;
 	int i;
 
+	int ret = drmSetClientCap(kms_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
+	if (ret) {
+		ALOGE("failed to set universal planes cap, %d", ret);
+		return ret;
+	}
+
+	ret = drmSetClientCap(kms_fd, DRM_CLIENT_CAP_ATOMIC, 1);
+	if (ret) {
+		ALOGE("failed to set atomic cap, %d", ret);
+		return ret;
+	}
+
 	resources = drmModeGetResources(kms_fd);
 	if (!resources) {
 		ALOGE("failed to get modeset resources");
+		return -EINVAL;
+	}
+
+	plane_resources = drmModeGetPlaneResources(kms_fd);
+	if (!plane_resources) {
+		ALOGE("failed to get plane resources");
 		return -EINVAL;
 	}
 
@@ -797,7 +605,6 @@ int hwc_context::init_kms()
 		}
 	}
 
-	init_features();
 	first_post = 1;
 	first_post2 = 1;
 	return 0;
@@ -808,7 +615,7 @@ hwc_context::hwc_context() {
     property_get("gralloc.drm.kms", path, "/dev/dri/card0");
 
     fps = 60.0;
-    kms_fd = open(path, O_RDWR);
+    kms_fd = open(path, O_RDWR|O_CLOEXEC);
    	if (kms_fd > 0) {
    		int error = init_kms();
    	    if (error != 0) {
@@ -826,27 +633,5 @@ hwc_context::hwc_context() {
     }
 }
 
-int hwc_context::hwc_post(hwc2_display_t display_id, buffer_handle_t buffer)
-{
-    if (private_handle_t::validate(buffer) < 0)
-       return -EINVAL;
-
-    private_handle_t const* handle = reinterpret_cast<private_handle_t const*>(buffer);
-
-	ALOGV("hwc_post() fd %d, fb_id %d",
-		handle->prime_fd, handle->fb_id);
-
-    if (display_id == 0) {
-        return bo_post(handle);
-    } else if (display_id == 1) {
-      return bo_post2(handle);
-    } else
-    return -EINVAL;
-}
-
-bool hwc_context::is_display2_active() {
-    return (secondary_output.active == 1);
-}
-
-} // namespace anroid
+} // namespace aidl::android::hardware::graphics::composer3::impl
 
