@@ -58,7 +58,7 @@ int hwc_context::add_fb(const private_handle_t *hnd)
         uint32_t drm_format = primary_output.drm_format;
 
 	uint32_t handle;
-	int ret = drmPrimeFDToHandle(kms_fd, hnd->prime_fd, &handle);
+	int ret = drmPrimeFDToHandle(kms_fd, hnd->fd, &handle);
 	if (ret != 0) {
 		ALOGE("add_fb() error drmPrimeFDToHandle()");
 		return ret;
@@ -184,7 +184,7 @@ int hwc_context::hwc_post(hwc2_display_t display_id, buffer_handle_t buffer, int
 
     ret = atomic_commit(display_id, output, hnd, out_fence);
     ALOGV("hwc_post() fd %d, fb_id %d, out_fence %d",
-        hnd->prime_fd, hnd->fb_id, *out_fence);
+        hnd->fd, hnd->fb_id, *out_fence);
 
     return ret;
 }
